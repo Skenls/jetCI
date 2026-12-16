@@ -326,3 +326,33 @@ dd { margin: 0; font-weight: 500; }
   .dashboard .grid.two, .dashboard .grid.three { grid-template-columns: minmax(0,1fr); }
   .dashboard .grid.cards { grid-template-columns: minmax(0,1fr); }
 }
+
+.power[aria-busy=true] { opacity: 1; background: #394565; cursor: progress; }
+.power[aria-busy=true] span { background: transparent; border: 2px solid #ffffff50; border-top-color: white; animation: turn .7s linear infinite; }
+@keyframes turn { to { rotate: 360deg; } }
+.tool-row { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin: 14px 0; }
+td .tool-row { margin: 0; }
+.dashboard .tool-row :is(input, select), .tool-row label { font: inherit; max-width: 100%; min-width: 0; }
+.dashboard .tool-row :is(input, select) { border-radius: 8px; border: 1px solid #373b49; color: var(--text); background: #0a0b10; padding: 8px 10px; }
+.tool-row input[type=number] { width: 100px; }
+.tool-row input[type=search] { flex: 1 1 180px; }
+.tool-row button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.log-stream { background: #06070a; font: 12.5px/1.7 var(--mono); padding: 12px; max-height: 60vh; min-height: 220px; overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; }
+.log-stream div { padding: 5px; border-bottom: 1px solid #18191f; white-space: pre-wrap; }
+.admin-panel fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.admin-panel fieldset > .card, .dashboard > .card { margin-bottom: 14px; }
+.admin-panel :disabled { opacity: .48; cursor: not-allowed; }
+.ci-steps { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 14px; margin: 18px 0; }
+.ci-steps > div { display: grid; gap: 12px; background: #141721; border: 1px solid #292c38; border-radius: 12px; padding: 16px; }
+.run-line { padding: 13px 0; border-top: 1px solid var(--line); }
+.run-line summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; cursor: pointer; color: var(--dim); }
+.run-line summary::before { content: '›'; color: var(--accent); }
+.run-line[open] summary::before { transform: rotate(90deg); }
+.run-line[open] summary { margin-bottom: 12px; }
+.run-line b { color: var(--text); }
+.run-line time { margin-left: auto; font-size: 13px; }
+@media (max-width: 660px) {
+  .ci-steps { grid-template-columns: 1fr; gap: 6px; }
+  .ci-steps > div { display: flex; justify-content: space-between; padding: 12px; }
+  .run-line time { margin-left: 0; }
+}

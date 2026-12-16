@@ -10,7 +10,19 @@ use tokio::{
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 // Never forward tool diagnostics or CI output to the browser.
-async fn command(bin: &str, args: &[&str], seconds: u64) -> Result<String> {
+pub(crate) async fn command(bin: &str, args: &[&str], seconds: u64) -> Result<String> {
+    capture(bin, args, seconds, false).await
+}
+pub async fn logs(id: &str, lines: u16) -> Result<String> {
+    capture(
+        "docker",
+        &["logs", "--timestamps", "--tail", &lines.to_string(), id],
+        6,
+        true,
+    )
+    .await
+}
+async fn capture(bin: &str, args: &[&str], seconds: u64, logs: bool) -> Result<String> {
     let mut child = Command::new(bin)
         .args(args)
         .env_remove("JETCI_TOKEN")
@@ -18,39 +30,52 @@ async fn command(bin: &str, args: &[&str], seconds: u64) -> Result<String> {
         .env_remove("JETCI_REPO")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(if logs { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "команда недоступна")?;
     timeout(Duration::from_secs(seconds), async {
         let mut output = Vec::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .take(65537)
-            .read_to_end(&mut output)
-            .await
-            .map_err(|_| "ошибка чтения")?;
+        let mut stdout = child.stdout.take().unwrap().take(65537);
+        let mut stderr = child.stderr.take();
+        let mut errors = Vec::new();
+        tokio::try_join!(stdout.read_to_end(&mut output), async {
+            if let Some(err) = stderr.as_mut() {
+                err.take(65537).read_to_end(&mut errors).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        })
+        .map_err(|_| "ошибка чтения")?;
+        if !errors.is_empty() {
+            output.push(b'\n');
+            output.extend(errors);
+        }
         if output.len() > 65536 {
             return Err("вывод больше 64 КиБ");
         }
         if !child.wait().await.map_err(|_| "ошибка процесса")?.success() {
             return Err("ошибка команды или нет доступа");
         }
-        Ok(String::from_utf8_lossy(&output).trim().to_owned())
+        let text = String::from_utf8_lossy(&output);
+        if logs {
+            let mut rows = text.lines().filter(|s| !s.is_empty()).collect::<Vec<_>>();
+            rows.sort_by_key(|s| s.split_whitespace().next());
+            Ok(rows.join("\n"))
+        } else {
+            Ok(text.trim().to_owned())
+        }
     })
     .await
     .map_err(|_| "истекло время ожидания")?
 }
-async fn docker(args: &[&str]) -> Result<String> {
+pub(crate) async fn docker(args: &[&str]) -> Result<String> {
     command("docker", args, 30).await
 }
 
 #[derive(Default, Serialize, Clone)]
 pub struct Snapshot {
-    docker: String,
+    pub docker: String,
     networks: String,
     firewall: String,
     services: String,
@@ -165,18 +190,24 @@ impl Cpu {
         "Ожидание второго снимка".into()
     }
 }
-pub async fn snapshot(cpu: &mut Cpu) -> Snapshot {
-    let (containers, networks, firewall) = tokio::join!(
+pub async fn containers() -> String {
+    display(
         command(
             "docker",
             &[
                 "ps",
                 "-a",
                 "--format",
-                "{{.Names}}  {{.Image}}  {{.Status}}"
+                "{{.Names}}  {{.Image}}  {{.Status}}",
             ],
-            4
-        ),
+            4,
+        )
+        .await,
+    )
+}
+pub async fn snapshot(cpu: &mut Cpu) -> Snapshot {
+    let (containers, networks, firewall) = tokio::join!(
+        containers(),
         command(
             "docker",
             &["network", "ls", "--format", "{{.Name}}  {{.Driver}}"],
@@ -201,7 +232,7 @@ pub async fn snapshot(cpu: &mut Cpu) -> Snapshot {
         disk: display(command("df", &["-Pk", "/"], 3).await),
         pressure: proc_file("/proc/pressure/memory", &["some", "full"]).await,
         traffic: proc_file("/proc/net/dev", &[""]).await,
-        docker: display(containers),
+        docker: containers,
         networks: display(networks),
         firewall: display(firewall),
         services,
@@ -313,7 +344,7 @@ fn valid_image(id: &str) -> bool {
             .strip_prefix("sha256:")
             .is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-async fn active(project: &Project) -> Result<Option<String>> {
+pub(crate) async fn active(project: &Project) -> Result<Option<String>> {
     let id = docker(&[
         "ps",
         "-aq",

@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore jetCI managed host blocks
+Before=jetci.service
+After=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/jetci/host '{"op":"restore"}'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -69,7 +69,7 @@ export function Monitoring({ host, samples, detailed }: { host: Record<string, s
     ['Swap', mem.SwapTotal ? 100 * (1 - mem.SwapFree / mem.SwapTotal) : null, mem.SwapTotal === 0 ? 'Отключён' : bytes(mem.SwapTotal * 1024) + ' всего'],
   ] as const;
   return <>
-    <div className="grid stats">{usage.map(([name, value, hint], i) => {
+    {!detailed && <div className="grid stats">{usage.map(([name, value, hint], i) => {
       const color = ['#8fb0ff', '#bf9afa', '#6fd3b1', '#efb665'][i];
       return <Card key={name} className="stat metric">
         <small>{name}</small><b>{percent(value)}</b><span>{hint}</span>
@@ -78,19 +78,26 @@ export function Monitoring({ host, samples, detailed }: { host: Record<string, s
           <circle cx="24" cy="24" r="20" stroke={color} pathLength="100" strokeDasharray={`${value || 0} 100`} transform="rotate(-90 24 24)" />
         </svg>
       </Card>;
-    })}</div>
-    <div className="section-line"><h2>Мониторинг</h2><div className="segments">
+    })}</div>}
+    {detailed && <><div className="section-line"><h2>Временные ряды</h2><div className="segments">
       {[1, 5, 15].map(m => <button key={m} aria-pressed={minutes === m} onClick={() => setMinutes(m)}>{m} мин</button>)}
     </div></div>
     <div className="grid two">
       <HistoryChart samples={period} title="Ресурсы сервера" metrics={['cpu','ram']} />
       <HistoryChart samples={period} title="Сетевой трафик" metrics={['rx','tx']} />
     </div>
-    {detailed && <div className="grid three">
+    <div className="grid stats">{(['cpu','ram','rx','tx'] as Metric[]).map(key=>{
+      const values = period.flatMap(s=>s[key]==null?[]:[s[key]]);
+      return <Card key={key} title={labels[key]}>
+        <div className="pair">Пик <b>{format(key,values.length?Math.max(...values):null)}</b></div>
+        <div className="pair">Среднее <b>{format(key,values.length?values.reduce((a,b)=>a+b,0)/values.length:null)}</b></div>
+      </Card>;
+    })}</div>
+    <div className="grid three">
       <Card title="Средняя нагрузка">{['1 мин', '5 мин', '15 мин'].map((t, i) => <div className="pair" key={t}>{t}<b>{parseFloat(host.load.split(/\s+/)[i]) >= 0 ? host.load.split(/\s+/)[i] : '—'}</b></div>)}</Card>
       <Card title="Процесс jetCI">{['VmRSS','VmHWM','Threads'].map((k,i) => <div className="pair" key={k}>{['Память','Пик','Потоки'][i]}<b>{i < 2 ? bytes(proc[k] * 1024) : proc[k] || '—'}</b></div>)}</Card>
       <Card title="Ожидание памяти · PSI">{['10','60','300'].map(t => <div className="pair" key={t}>{t} с <b>{percent(parseFloat(host.pressure.match(new RegExp('some .*?avg'+t+'=([0-9.]+)'))?.[1] ?? ''))}</b></div>)}</Card>
-    </div>}
+    </div></>}
   </>;
 }
 

@@ -1,4 +1,5 @@
 mod agent;
+mod ops;
 mod project;
 use axum::{
     Json, Router,
@@ -30,12 +31,25 @@ enum Action {
     Cancel,
 }
 
+#[derive(Serialize, Deserialize)]
+struct Run {
+    action: Action,
+    source: String,
+    started: u64,
+    finished: u64,
+    image: Option<String>,
+    revision: Option<String>,
+    result: String,
+    steps: Vec<(String, u64)>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct History {
     candidate: Option<String>,
     previous: Option<String>,
     events: VecDeque<String>,
+    runs: VecDeque<Run>,
     revision: Option<String>,
     seen: Option<String>,
     deployed: Option<String>,
@@ -44,12 +58,55 @@ struct History {
 struct Dashboard {
     history: History,
     stage: String,
+    steps: Vec<(String, u64)>,
+    started: u64,
     sync_error: Option<String>,
     #[serde(skip)]
     cancel: Option<oneshot::Sender<()>>,
 }
+impl Dashboard {
+    fn finish(&mut self, action: Action, automatic: bool, outcome: String) {
+        let end = now();
+        let source = if automatic { "Git" } else { "API" };
+        let revision = if matches!(action, Action::Build | Action::Deploy) {
+            self.history.revision.clone()
+        } else {
+            None
+        };
+        let image = match action {
+            Action::Build | Action::Deploy => self.history.candidate.clone(),
+            Action::Rollback if outcome == "готово" => self.history.deployed.clone(),
+            Action::Rollback => self.history.previous.clone(),
+            _ => None,
+        };
+        let sha = revision
+            .as_deref()
+            .unwrap_or("")
+            .chars()
+            .take(10)
+            .collect::<String>();
+        self.history.events.push_front(format!(
+            "{end} {action:?} {sha} · {source} · {} с · {outcome}",
+            end.saturating_sub(self.started)
+        ));
+        self.history.events.truncate(100);
+        self.history.runs.push_front(Run {
+            action,
+            source: source.into(),
+            started: self.started,
+            finished: end,
+            image,
+            revision,
+            result: outcome,
+            steps: std::mem::take(&mut self.steps),
+        });
+        self.history.runs.truncate(100);
+    }
+}
 #[derive(Default)]
 struct Data {
+    admin: bool,
+    docker_epoch: u64,
     hostsnapshot: agent::Snapshot,
     updated: u64,
     dashboards: BTreeMap<String, Dashboard>,
@@ -59,6 +116,7 @@ struct Data {
     samples: VecDeque<agent::Sample>,
 }
 struct Server {
+    readers: tokio::sync::Semaphore,
     auth: String,
     viewer: Option<String>,
     projects: BTreeMap<String, Project>,
@@ -102,7 +160,12 @@ impl Server {
         expected: Option<&str>,
         cancel: oneshot::Receiver<()>,
     ) -> agent::Result<()> {
-        let stage = |s: &str| self.update(p, |d| d.stage = s.into());
+        let stage = |s: &str| {
+            self.update(p, |d| {
+                d.stage = s.into();
+                d.steps.push((s.into(), now()));
+            })
+        };
         match action {
             Action::Build => {
                 let (image, sha) = tokio::select! {
@@ -117,6 +180,18 @@ impl Server {
                     d.history.candidate = Some(image.clone());
                 });
                 if expected.is_some() && p.auto_deploy {
+                    if let Some(id) = agent::active(p).await?
+                        && agent::docker(&["inspect", "--format", "{{.State.Status}}", &id]).await?
+                            != "running"
+                    {
+                        stage("CD пропущен · контейнер остановлен");
+                        return Ok(());
+                    }
+                    self.update(p, |d| {
+                        d.finish(Action::Build, true, "готово".into());
+                        d.started = now();
+                    });
+                    self.data.lock().unwrap().busy = Some((p.name.clone(), Action::Deploy));
                     stage("Автоматический деплой");
                     self.deploy(p, image, stage).await?;
                 }
@@ -172,7 +247,7 @@ impl Server {
                 cancel.send(()).map_err(|_| StatusCode::CONFLICT)?;
                 return Ok(StatusCode::ACCEPTED);
             }
-            if data.busy.is_some() {
+            if data.busy.is_some() || data.admin {
                 return Err(StatusCode::CONFLICT);
             }
             let d = data.dashboards.get_mut(&name).unwrap();
@@ -195,40 +270,27 @@ impl Server {
                 }
                 d.cancel = Some(sender);
             }
+            d.started = now();
             d.stage = "Принято".into();
             data.busy = Some((name.clone(), action));
         }
         let app = self.clone();
         tokio::spawn(async move {
-            let started = now();
             let p = &app.projects[&name];
             let result = app.execute(p, action, expected.as_deref(), receiver).await;
+            let containers = agent::containers().await;
             let mut data = app.data.lock().unwrap();
+            data.docker_epoch += 1;
+            data.hostsnapshot.docker = containers;
+            let final_action = data.busy.as_ref().unwrap().1;
             let d = data.dashboards.get_mut(&name).unwrap();
             d.cancel = None;
             let outcome = match result {
                 Ok(()) => "готово".into(),
                 Err(e) => format!("{} · ошибка · {e}", d.stage),
             };
-            let end = now();
-            let source = if expected.is_some() { "Git" } else { "API" };
-            let revision = if action == Action::Build {
-                d.history
-                    .revision
-                    .as_ref()
-                    .or(expected.as_ref())
-                    .map(|s| s.chars().take(10).collect::<String>())
-                    .unwrap_or_default()
-            } else {
-                String::new()
-            };
-            let event = format!(
-                "{end} {action:?} {revision} · {source} · {} с · {outcome}",
-                end.saturating_sub(started)
-            );
-            eprintln!("{name} {event}");
-            d.history.events.push_front(event);
-            d.history.events.truncate(100);
+            d.finish(final_action, expected.is_some(), outcome.clone());
+            eprintln!("{name} {}", d.history.events[0]);
             d.stage = outcome;
             if fs::write(
                 ".jetci/history.tmp",
@@ -267,10 +329,10 @@ async fn status(
     let data = app.data.lock().unwrap();
     let d = &data.dashboards[&name];
     Ok(Json(serde_json::json!({
-        "projects":app.projects,"project":name,"configured":!p.repo.is_empty(),
+        "operator":operator,"admin":data.admin,"projects":app.projects,"project":name,"configured":!p.repo.is_empty(),
         "writable":operator && data.writable,"updated":data.updated,"host":data.hostsnapshot,"loads":data.loads,"samples":data.samples,
         "busy":data.busy.as_ref().map(|b|b.1),"owner":data.busy.as_ref().map(|b|&b.0),
-        "cancelable":d.cancel.is_some(),"stage":d.stage,"history":d.history,"sync_error":d.sync_error
+        "steps":d.steps,"cancelable":d.cancel.is_some(),"stage":d.stage,"history":d.history,"sync_error":d.sync_error
     })))
 }
 async fn run(
@@ -339,6 +401,7 @@ async fn main() -> std::io::Result<()> {
         data.dashboards.insert(p.name.clone(), d);
     }
     let app = Arc::new(Server {
+        readers: tokio::sync::Semaphore::new(3),
         auth,
         viewer,
         projects,
@@ -348,7 +411,8 @@ async fn main() -> std::io::Result<()> {
     tokio::spawn(async move {
         let mut cpu = agent::Cpu::default();
         loop {
-            let host = agent::snapshot(&mut cpu).await;
+            let epoch = monitor.data.lock().unwrap().docker_epoch;
+            let mut host = agent::snapshot(&mut cpu).await;
             {
                 let mut d = monitor.data.lock().unwrap();
                 if let Some(load) = host
@@ -368,6 +432,9 @@ async fn main() -> std::io::Result<()> {
                 if d.samples.len() > 90 {
                     d.samples.pop_front();
                 }
+                if epoch != d.docker_epoch {
+                    host.docker.clone_from(&d.hostsnapshot.docker);
+                }
                 d.hostsnapshot = host;
                 d.updated = time;
             }
@@ -375,6 +442,11 @@ async fn main() -> std::io::Result<()> {
         }
     });
     let router = Router::new()
+        .route("/api/inspect", get(ops::inspect))
+        .route(
+            "/api/change",
+            post(ops::change).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
         .route("/api/status", get(status))
         .route("/api/actions/{action}", post(run))
         .fallback_service(ServeDir::new("frontend/dist"))

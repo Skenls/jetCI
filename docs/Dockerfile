@@ -1,7 +1,7 @@
 FROM busybox:1.37 AS test
 WORKDIR /www
-COPY README.md plan.md index.html ./
-RUN chmod 755 /www && chmod 644 README.md plan.md index.html && grep -q '^# jetCI' README.md && grep -q '^## 20\.' plan.md && grep -q 'README.md' index.html
+COPY README.md plan.md console-plan.md index.html ./
+RUN chmod 755 /www && chmod 644 README.md plan.md console-plan.md index.html && grep -q '^# jetCI' README.md && grep -q '^## 20\.' plan.md && grep -q 'README.md' index.html
 
 FROM busybox:1.37
 COPY --from=test /www /www

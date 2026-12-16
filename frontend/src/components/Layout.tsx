@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
-export type Route = 'overview' | 'projects' | 'pipelines' | 'deployments' | 'run';
+export type Route = 'overview' | 'projects' | 'pipelines' | 'deployments' | 'run' | 'docker' | 'monitor' | 'firewall' | 'network' | 'logs' | 'gateway';
 
 interface NavItem {
   id: Route | 'soon';
@@ -27,11 +27,12 @@ const NAV: NavItem[] = [
   { id: 'projects', label: 'Проекты', icon: 'projects', group: 'Платформа' },
   { id: 'pipelines', label: 'CI Pipelines', icon: 'pipelines', group: 'CI/CD' },
   { id: 'deployments', label: 'Deployments', icon: 'deployments', group: 'CI/CD' },
-  { id: 'soon', label: 'Docker Engine', icon: 'docker', group: 'Инфраструктура' },
-  { id: 'soon', label: 'Мониторинг', icon: 'monitor', group: 'Инфраструктура' },
-  { id: 'soon', label: 'Firewall', icon: 'firewall', group: 'Инфраструктура' },
-  { id: 'soon', label: 'Сети', icon: 'network', group: 'Инфраструктура' },
-  { id: 'soon', label: 'Логи', icon: 'logs', group: 'Система' },
+  { id: 'docker', label: 'Docker Engine', icon: 'docker', group: 'Инфраструктура' },
+  { id: 'monitor', label: 'Мониторинг', icon: 'monitor', group: 'Инфраструктура' },
+  { id: 'firewall', label: 'Firewall', icon: 'firewall', group: 'Инфраструктура' },
+  { id: 'network', label: 'Сети', icon: 'network', group: 'Инфраструктура' },
+  { id: 'logs', label: 'Логи', icon: 'logs', group: 'Система' },
+  { id: 'gateway', label: 'Caddy и службы', icon: 'settings', group: 'Система' },
   { id: 'soon', label: 'Настройки', icon: 'settings', group: 'Система' },
 ];
 
@@ -128,13 +129,13 @@ export default function Layout({ route, go, children }: { route: Route; go: (r: 
               <circle cx="11" cy="11" r="6" />
               <path d="M20 20l-4-4" />
             </svg>
-            <span>Поиск по проектам, сетям, доменам…</span>
+            <span>Перейти к разделу…</span>
             <kbd>Ctrl K</kbd>
           </button>
           <div className="sel">
-            <i className="dot ok" /> srv-orbit-01
+            {location.host}
           </div>
-          <div className="sel env">production</div>
+          <div className="sel env">{location.search === '?demo' ? 'ДЕМО' : 'jetCI'}</div>
           <button className="icon-btn" onClick={() => setToast('Новых уведомлений нет')} aria-label="Уведомления">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
               <path d="M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4" />

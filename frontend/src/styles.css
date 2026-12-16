@@ -249,3 +249,11 @@ dd { margin: 0; font-weight: 500; }
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
   .rise, .row-in { opacity: 1; }
 }
+
+.access { position: relative; margin: 15vh auto; width: min(390px, 94vw); padding: 28px; display: grid; gap: 14px; }
+.access input { background: var(--panel); padding: 12px; border: 1px solid var(--line-2); border-radius: 8px; }
+.access a, .operations [role=status] { color: var(--accent); }
+.operations { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.operations pre { padding: 18px; font: 13px/1.8 var(--mono); overflow: auto; max-height: 350px; }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 18px; }
+.controls button:disabled { opacity: .48; cursor: not-allowed; }

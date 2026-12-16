@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import Console from './pages/Console';
 import Starfield from './components/Starfield';
 import Layout, { type Route } from './components/Layout';
 import Overview from './pages/Overview';
@@ -7,7 +8,7 @@ import Pipelines from './pages/Pipelines';
 import Run from './pages/Run';
 import Deployments from './pages/Deployments';
 
-const ROUTES: Route[] = ['overview', 'projects', 'pipelines', 'deployments', 'run'];
+const ROUTES: Route[] = ['overview', 'projects', 'pipelines', 'deployments', 'run', 'docker', 'monitor', 'firewall', 'network', 'logs', 'gateway'];
 
 const initial = (): Route => {
   const h = location.hash.slice(1) as Route;
@@ -23,10 +24,16 @@ export default function App() {
     window.scrollTo({ top: 0 });
   };
 
+  if (location.search !== '?demo') {
+    return <><Starfield /><Console route={route} go={go} /></>;
+  }
+
   return (
     <>
       <Starfield />
       <Layout route={route} go={go}>
+        <p>Демонстрационные данные · <a href="/">Открыть сервер</a></p>
+        {ROUTES.indexOf(route) >= 5 && <p>Инфраструктура доступна в режиме сервера</p>}
         {route === 'overview' && <Overview go={go} />}
         {route === 'projects' && <Projects />}
         {route === 'pipelines' && <Pipelines go={go} />}

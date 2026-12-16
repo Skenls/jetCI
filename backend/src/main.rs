@@ -56,6 +56,7 @@ struct Data {
     writable: bool,
     busy: Option<(String, Action)>,
     loads: VecDeque<f64>,
+    samples: VecDeque<agent::Sample>,
 }
 struct Server {
     auth: String,
@@ -267,7 +268,7 @@ async fn status(
     let d = &data.dashboards[&name];
     Ok(Json(serde_json::json!({
         "projects":app.projects,"project":name,"configured":!p.repo.is_empty(),
-        "writable":operator && data.writable,"updated":data.updated,"host":data.hostsnapshot,"loads":data.loads,
+        "writable":operator && data.writable,"updated":data.updated,"host":data.hostsnapshot,"loads":data.loads,"samples":data.samples,
         "busy":data.busy.as_ref().map(|b|b.1),"owner":data.busy.as_ref().map(|b|&b.0),
         "cancelable":d.cancel.is_some(),"stage":d.stage,"history":d.history,"sync_error":d.sync_error
     })))
@@ -361,8 +362,14 @@ async fn main() -> std::io::Result<()> {
                         d.loads.pop_front();
                     }
                 }
+                let time = now();
+                let sample = host.sample(&d.hostsnapshot, time, d.updated);
+                d.samples.push_back(sample);
+                if d.samples.len() > 90 {
+                    d.samples.pop_front();
+                }
                 d.hostsnapshot = host;
-                d.updated = now();
+                d.updated = time;
             }
             tokio::time::sleep(Duration::from_secs(10)).await;
         }

@@ -58,6 +58,7 @@ export default function Layout({ route, go, children }: { route: Route; go: (r: 
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [palette, setPalette] = useState(false);
+  const [filter, setFilter] = useState('');
   const [toast, setToast] = useState('');
 
   useEffect(() => {
@@ -136,13 +137,13 @@ export default function Layout({ route, go, children }: { route: Route; go: (r: 
             {location.host}
           </div>
           <div className="sel env">{location.search === '?demo' ? 'ДЕМО' : 'jetCI'}</div>
-          <button className="icon-btn" onClick={() => setToast('Новых уведомлений нет')} aria-label="Уведомления">
+          <button className="icon-btn" onClick={() => go('logs')} aria-label="Журнал операций">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
               <path d="M6 16V11a6 6 0 1112 0v5l2 2H4zM10 21h4" />
             </svg>
-            <em />
+
           </button>
-          <div className="avatar">OR</div>
+
         </header>
         <main className="page" key={route}>
           {children}
@@ -152,12 +153,13 @@ export default function Layout({ route, go, children }: { route: Route; go: (r: 
       {palette && (
         <div className="palette-wrap" onClick={() => setPalette(false)}>
           <div className="palette pop" onClick={(e) => e.stopPropagation()}>
-            <input autoFocus placeholder="Перейти к…" />
-            {NAV.filter((n) => n.id !== 'soon').map((n) => (
+            <input autoFocus placeholder="Перейти к…" value={filter} onChange={e => setFilter(e.target.value)} />
+            {NAV.filter((n) => n.id !== 'soon' && n.label.toLowerCase().includes(filter.toLowerCase())).map((n) => (
               <button
                 key={n.label}
                 onClick={() => {
                   pick(n);
+                  setFilter('');
                   setPalette(false);
                 }}
               >

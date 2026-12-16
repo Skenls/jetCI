@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Console from './pages/Console';
 import Starfield from './components/Starfield';
 import Layout, { type Route } from './components/Layout';
@@ -17,6 +17,12 @@ const initial = (): Route => {
 
 export default function App() {
   const [route, setRoute] = useState<Route>(initial);
+
+  useEffect(() => {
+    const sync = () => setRoute(initial());
+    window.addEventListener('hashchange', sync);
+    return () => window.removeEventListener('hashchange', sync);
+  }, []);
 
   const go = (r: Route) => {
     location.hash = r;

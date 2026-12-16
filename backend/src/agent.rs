@@ -62,6 +62,71 @@ pub struct Snapshot {
     traffic: String,
     cpu: String,
 }
+#[derive(Serialize)]
+pub struct Sample {
+    time: u64,
+    cpu: Option<f64>,
+    ram: Option<f64>,
+    rx: Option<f64>,
+    tx: Option<f64>,
+}
+
+impl Snapshot {
+    fn network_bytes(&self) -> Option<(u64, u64)> {
+        self.traffic
+            .lines()
+            .filter_map(|row| {
+                let (iface, fields) = row.split_once(':')?;
+                let iface = iface.trim();
+                if iface == "lo"
+                    || iface.starts_with("br-")
+                    || iface.starts_with("docker")
+                    || iface.starts_with("veth")
+                {
+                    return None;
+                }
+                let mut fields = fields.split_whitespace();
+                Some((
+                    fields.next()?.parse::<u64>().ok()?,
+                    fields.nth(7)?.parse::<u64>().ok()?,
+                ))
+            })
+            .reduce(|a, b| (a.0 + b.0, a.1 + b.1))
+    }
+
+    pub fn sample(&self, old: &Self, time: u64, last: u64) -> Sample {
+        let kib = |key: &str| {
+            self.memory.lines().find_map(|line| {
+                line.strip_prefix(key)?
+                    .split_whitespace()
+                    .next()?
+                    .parse::<f64>()
+                    .ok()
+            })
+        };
+        let ram = kib("MemTotal:")
+            .filter(|total| *total > 0.)
+            .and_then(|total| Some(100. * (1. - kib("MemAvailable:")? / total)));
+        let rate = |new: u64, old: u64| {
+            Some(new.checked_sub(old)? as f64 / time.checked_sub(last).filter(|dt| *dt > 0)? as f64)
+        };
+        let (rx, tx) = match (self.network_bytes(), old.network_bytes()) {
+            (Some((a, b)), Some((c, d))) => (rate(a, c), rate(b, d)),
+            _ => (None, None),
+        };
+        Sample {
+            time,
+            ram,
+            rx,
+            tx,
+            cpu: self
+                .cpu
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse().ok()),
+        }
+    }
+}
 fn display(result: Result<String>) -> String {
     result.unwrap_or_else(|e| format!("Недоступно · {e}"))
 }
@@ -412,6 +477,21 @@ pub async fn deploy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_samples_exclude_bridges_and_ignore_counter_resets() {
+        let mut host = Snapshot {
+            memory: "MemTotal: 400 kB\nMemAvailable: 100 kB".into(),
+            traffic: "eth0: 100 0 0 0 0 0 0 0 80".into(),
+            ..Default::default()
+        };
+        let old = host.clone();
+        host.traffic = "eth0: 200 0 0 0 0 0 0 0 10\nveth123: 500 0 0 0 0 0 0 0 500".into();
+        let sample = host.sample(&old, 20, 10);
+        assert_eq!(sample.rx, Some(10.));
+        assert_eq!(sample.tx, None);
+        assert_eq!(sample.ram, Some(75.));
+        assert_eq!(host.sample(&old, 10, 10).rx, None);
+    }
     #[test]
     fn cpu_delta_ignores_guest() {
         let mut cpu = Cpu::default();

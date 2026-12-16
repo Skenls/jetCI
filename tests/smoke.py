@@ -1,4 +1,4 @@
-"""Run only on a disposable local Docker engine with ports 8787/18080 free."""
+"""Run only on a disposable local Docker engine with ports 8787/18080/18081 free."""
 import json
 import os
 from pathlib import Path
@@ -11,14 +11,15 @@ from urllib.error import HTTPError
 
 root = Path(__file__).resolve().parents[1]
 token = secrets.token_hex(32)
+viewer = secrets.token_hex(32)
 base = 'http://127.0.0.1:8787/api/'
 
 
-def request(action='', auth=True, expected=200):
+def request(action='', auth=True, expected=200, project='app', credential=token):
     url = base + ('actions/' + action if action else 'status')
-    req = http.Request(url, method='POST' if action else 'GET')
+    req = http.Request(url + '?project=' + project, method='POST' if action else 'GET')
     if auth:
-        req.add_header('Authorization', 'Bearer ' + token)
+        req.add_header('Authorization', 'Bearer ' + credential)
     try:
         with http.urlopen(req, timeout=4) as response:
             assert response.status == expected
@@ -53,7 +54,7 @@ def check(version):
 
 with tempfile.TemporaryDirectory(dir=root / 'backend/target') as tmp:
     repo = Path(tmp) / 'repo'
-    sp.run(['git', 'init', '-q', repo], check=True)
+    sp.run(['git', 'init', '-q', '-b', 'main', repo], check=True)
     if docker('ps', '-aq', '--filter', 'name=jetci') or docker('network', 'ls', '-q', '--filter', 'name=jetci'):
         raise RuntimeError('jetci resources already exist')
     with sp.Popen([root / 'backend/target/debug/jetci'], cwd=tmp,
@@ -66,12 +67,18 @@ with tempfile.TemporaryDirectory(dir=root / 'backend/target') as tmp:
             request('restart', auth=False, expected=401)
         finally:
             readonly.terminate()
+    config = Path(tmp) / 'projects.json'
+    config.write_text(json.dumps([dict(name='extra', repo=str(repo), branch='main', port=18081)]))
     process = sp.Popen([root / 'backend/target/debug/jetci'], cwd=tmp,
-                       env=dict(os.environ, JETCI_TOKEN=token, JETCI_REPO=str(repo), JETCI_WRITE='1'))
+                       env=dict(os.environ, JETCI_TOKEN=token, JETCI_REPO=str(repo), JETCI_WRITE='1',
+                                JETCI_VIEWER_TOKEN=viewer, JETCI_PROJECTS=str(config)))
     try:
         time.sleep(.5)
         assert process.poll() is None
         request(auth=False, expected=401)
+        assert not request(credential=viewer)['writable']
+        request('build', expected=403, credential=viewer)
+        request('build', expected=404, project='unknown')
         request('deploy', expected=412)
         for version in ['one', 'two', 'broken']:
             (repo / 'Dockerfile').write_text(f"""FROM busybox:1.37 AS test
@@ -89,11 +96,43 @@ CMD ["httpd", "-f", "-p", "8080"]
             check('two' if version == 'broken' else version)
         run('rollback')
         check('one')
+        run('stop')
+        run('start')
         run('restart')
         check('one')
+        assert not request(project='extra')['history']['events']
+        process.terminate()
+        process.wait()
+        sp.run(['git', 'revert', '--no-edit', 'HEAD'], cwd=repo, check=True,
+               env=dict(os.environ, GIT_COMMITTER_NAME='Test', GIT_COMMITTER_EMAIL='test@example.com',
+                        GIT_AUTHOR_NAME='Test', GIT_AUTHOR_EMAIL='test@example.com'))
+        config.write_text(json.dumps([dict(name='extra', repo=str(repo), branch='main', port=18081,
+                                           auto=True, auto_deploy=True)]))
+        process = sp.Popen([root / 'backend/target/debug/jetci'], cwd=tmp,
+                           env=dict(os.environ, JETCI_TOKEN=token, JETCI_REPO=str(repo), JETCI_WRITE='1',
+                                    JETCI_PROJECTS=str(config)))
+        for _ in range(160):
+            time.sleep(.5)
+            state = request(project='extra')
+            if state['history']['events']:
+                break
+        assert state['history']['deployed'] == state['history']['candidate'] and state['history']['deployed']
+        assert state['history']['revision'] == sp.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip()
+        with http.urlopen('http://127.0.0.1:18081', timeout=3) as response:
+            assert response.read().strip() == b'two'
+        check('one')
+        request('build', expected=202)
+        request('cancel', expected=202)
+        time.sleep(1)
+        assert 'отменена' in request()['stage']
+        print('auto deploy, isolation, viewer and cancel OK')
     finally:
         process.terminate()
         process.wait()
+        if docker('ps', '-aq', '--filter', 'name=^/jetci-extra$', '--filter', 'label=jetci.managed=extra'):
+            docker('rm', '-f', 'jetci-extra')
+        if docker('network', 'ls', '-q', '--filter', 'name=^jetci-extra-private$', '--filter', 'label=jetci.managed=extra'):
+            docker('network', 'rm', 'jetci-extra-private')
         for name in ['jetci-app', 'jetci-backup']:
             if docker('ps', '-aq', '--filter', 'name=^/' + name + '$', '--filter', 'label=jetci.managed=app'):
                 docker('rm', '-f', name)

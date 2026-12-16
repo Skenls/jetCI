@@ -257,3 +257,5 @@ dd { margin: 0; font-weight: 500; }
 .operations pre { padding: 18px; font: 13px/1.8 var(--mono); overflow: auto; max-height: 350px; }
 .controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 18px; }
 .controls button:disabled { opacity: .48; cursor: not-allowed; }
+.project-select { padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+.operations [role=alert] { color: var(--err); }

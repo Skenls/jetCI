@@ -1,0 +1,11 @@
+[
+  {
+    "name": "docs",
+    "repo": "https://github.com/Skenls/jetCI.git",
+    "branch": "main",
+    "context": "docs",
+    "port": 18081,
+    "auto": true,
+    "auto_deploy": true
+  }
+]

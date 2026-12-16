@@ -1,3 +1,4 @@
+use crate::project::Project;
 use serde::Serialize;
 use std::{process::Stdio, time::Duration};
 use tokio::{
@@ -13,6 +14,7 @@ async fn command(bin: &str, args: &[&str], seconds: u64) -> Result<String> {
     let mut child = Command::new(bin)
         .args(args)
         .env_remove("JETCI_TOKEN")
+        .env_remove("JETCI_VIEWER_TOKEN")
         .env_remove("JETCI_REPO")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
@@ -53,8 +55,12 @@ pub struct Snapshot {
     firewall: String,
     services: String,
     memory: String,
-    load: String,
+    pub load: String,
     process: String,
+    disk: String,
+    pressure: String,
+    traffic: String,
+    cpu: String,
 }
 fn display(result: Result<String>) -> String {
     result.unwrap_or_else(|e| format!("Недоступно · {e}"))
@@ -69,7 +75,32 @@ async fn proc_file(path: &str, fields: &[&str]) -> String {
         Err(_) => "Нет данных Linux /proc".into(),
     }
 }
-pub async fn snapshot() -> Snapshot {
+#[derive(Default)]
+pub struct Cpu(Option<(u64, u64)>);
+impl Cpu {
+    fn sample(&mut self, line: &str) -> String {
+        let ticks: Vec<u64> = line
+            .split_whitespace()
+            .skip(1)
+            .take(8)
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        if ticks.len() != 8 {
+            return "Нет данных CPU".into();
+        }
+        let total = ticks.iter().sum::<u64>();
+        let idle = ticks[3] + ticks[4];
+        if let Some((old, old_idle)) = self.0.replace((total, idle)) {
+            let delta = total.saturating_sub(old);
+            if delta > 0 {
+                let busy = delta.saturating_sub(idle.saturating_sub(old_idle));
+                return format!("{:.1} %", 100.0 * busy as f64 / delta as f64);
+            }
+        }
+        "Ожидание второго снимка".into()
+    }
+}
+pub async fn snapshot(cpu: &mut Cpu) -> Snapshot {
     let (containers, networks, firewall) = tokio::join!(
         command(
             "docker",
@@ -101,6 +132,10 @@ pub async fn snapshot() -> Snapshot {
         services.push_str(&format!("{unit}  {state}\n"));
     }
     Snapshot {
+        cpu: cpu.sample(&proc_file("/proc/stat", &["cpu "]).await),
+        disk: display(command("df", &["-Pk", "/"], 3).await),
+        pressure: proc_file("/proc/pressure/memory", &["some", "full"]).await,
+        traffic: proc_file("/proc/net/dev", &[""]).await,
         docker: display(containers),
         networks: display(networks),
         firewall: display(firewall),
@@ -130,17 +165,58 @@ pub async fn reload() -> Result<()> {
     Ok(())
 }
 
-pub async fn build(repo: &str, stage: impl Fn(&str)) -> Result<String> {
+pub async fn head(project: &Project) -> Result<String> {
+    let reference = format!("refs/heads/{}", project.branch);
+    let output = command(
+        "git",
+        &[
+            "ls-remote",
+            "--exit-code",
+            "--refs",
+            "--",
+            &project.repo,
+            &reference,
+        ],
+        30,
+    )
+    .await?;
+    let (sha, found) = output.split_once('\t').ok_or("нет ветки")?;
+    if found != reference
+        || !matches!(sha.len(), 40 | 64)
+        || !sha.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("неверный ответ Git");
+    }
+    Ok(sha.into())
+}
+
+pub async fn build(
+    project: &Project,
+    expected: Option<&str>,
+    stage: impl Fn(&str),
+) -> Result<(String, String)> {
     let dir = tempfile::tempdir().map_err(|_| "нет временного каталога")?;
     let path = dir.path().to_str().ok_or("ошибка пути")?;
     stage("Git clone");
-    command(
-        "git",
-        &["clone", "--depth=1", "--no-local", "--", repo, path],
-        120,
-    )
-    .await?;
+    let mut args = vec!["clone", "--depth=1", "--no-local", "--single-branch"];
+    if !project.branch.is_empty() {
+        args.extend(["--branch", &project.branch]);
+    }
+    args.extend(["--", &project.repo, path]);
+    command("git", &args, 120).await?;
     let sha = command("git", &["-C", path, "rev-parse", "HEAD"], 5).await?;
+    if expected.is_some_and(|id| id != sha) {
+        return Err("ветка изменилась во время сборки");
+    }
+    let root = dir.path().canonicalize().map_err(|_| "ошибка пути")?;
+    let context = root
+        .join(&project.context)
+        .canonicalize()
+        .map_err(|_| "нет каталога сборки")?;
+    if !context.starts_with(root) {
+        return Err("каталог вне проекта");
+    }
+    let path = context.to_str().ok_or("ошибка пути")?;
     stage("Docker · test");
     command(
         "docker",
@@ -164,7 +240,7 @@ pub async fn build(repo: &str, stage: impl Fn(&str)) -> Result<String> {
     if !valid_image(&image) {
         return Err("неверный ID образа");
     }
-    Ok(image)
+    Ok((image, sha))
 }
 fn valid_image(id: &str) -> bool {
     id.len() == 71
@@ -172,18 +248,15 @@ fn valid_image(id: &str) -> bool {
             .strip_prefix("sha256:")
             .is_some_and(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-const APP: &str = "jetci-app";
-const NETWORK: &str = "jetci-private";
-const OWNER: &str = "jetci.managed=app";
-async fn active() -> Result<Option<String>> {
+async fn active(project: &Project) -> Result<Option<String>> {
     let id = docker(&[
         "ps",
         "-aq",
         "--no-trunc",
         "--filter",
-        "name=^/jetci-app$",
+        &format!("name=^/{}$", project.container()),
         "--filter",
-        &format!("label={OWNER}"),
+        &format!("label={}", project.label()),
     ])
     .await?;
     Ok((!id.is_empty()).then_some(id))
@@ -206,12 +279,28 @@ async fn healthy(id: &str) -> Result<()> {
     }
     Err("таймаут HEALTHCHECK")
 }
-pub async fn restart() -> Result<()> {
-    let id = active().await?.ok_or("нет управляемого контейнера")?;
+pub async fn power(project: &Project, start: bool) -> Result<()> {
+    let id = active(project)
+        .await?
+        .ok_or("нет управляемого контейнера")?;
+    docker(&[if start { "start" } else { "stop" }, &id]).await?;
+    if start {
+        healthy(&id).await?;
+    }
+    Ok(())
+}
+pub async fn restart(project: &Project) -> Result<()> {
+    let id = active(project)
+        .await?
+        .ok_or("нет управляемого контейнера")?;
     docker(&["restart", &id]).await?;
     healthy(&id).await
 }
-pub async fn deploy(image: &str, stage: impl Fn(&str)) -> Result<Option<String>> {
+pub async fn deploy(
+    project: &Project,
+    image: &str,
+    stage: impl Fn(&str),
+) -> Result<Option<String>> {
     if !valid_image(image) {
         return Err("сначала выполните CI");
     }
@@ -228,31 +317,44 @@ pub async fn deploy(image: &str, stage: impl Fn(&str)) -> Result<Option<String>>
     {
         return Err("нужен HEALTHCHECK");
     }
-    if docker(&["network", "inspect", "--format", "{{.Id}}", NETWORK])
-        .await
-        .is_err()
+    if docker(&[
+        "network",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        &project.network(),
+    ])
+    .await
+    .is_err()
     {
-        docker(&["network", "create", "--label", OWNER, NETWORK]).await?;
+        docker(&[
+            "network",
+            "create",
+            "--label",
+            &project.label(),
+            &project.network(),
+        ])
+        .await?;
     }
     if docker(&[
         "network",
         "inspect",
         "--format",
         "{{index .Labels \"jetci.managed\"}}",
-        NETWORK,
+        &project.network(),
     ])
     .await?
-        != "app"
+        != project.name
     {
         return Err("чужая сеть");
     }
-    let old = active().await?;
+    let old = active(project).await?;
     let mut previous = None;
     if let Some(id) = &old {
         previous = Some(docker(&["inspect", "--format", "{{.Image}}", id]).await?);
         stage("Остановка предыдущей версии");
         docker(&["stop", id]).await?;
-        if docker(&["rename", id, "jetci-backup"]).await.is_err() {
+        if docker(&["rename", id, &project.backup()]).await.is_err() {
             docker(&["start", id]).await?;
             return Err("не удалось сохранить предыдущий контейнер");
         }
@@ -263,11 +365,11 @@ pub async fn deploy(image: &str, stage: impl Fn(&str)) -> Result<Option<String>>
             "run",
             "-d",
             "--name",
-            APP,
+            &project.container(),
             "--label",
-            OWNER,
+            &project.label(),
             "--network",
-            NETWORK,
+            &project.network(),
             "--memory",
             "256m",
             "--cpus",
@@ -279,7 +381,7 @@ pub async fn deploy(image: &str, stage: impl Fn(&str)) -> Result<Option<String>>
             "--security-opt",
             "no-new-privileges",
             "-p",
-            "127.0.0.1:18080:8080",
+            &format!("127.0.0.1:{}:8080", project.port),
             image,
         ])
         .await?;
@@ -288,11 +390,11 @@ pub async fn deploy(image: &str, stage: impl Fn(&str)) -> Result<Option<String>>
     .await;
     if let Err(reason) = attempt {
         stage("Восстановление");
-        if let Some(id) = active().await? {
+        if let Some(id) = active(project).await? {
             docker(&["rm", "-f", &id]).await?;
         }
         if let Some(id) = old {
-            docker(&["rename", &id, APP]).await?;
+            docker(&["rename", &id, &project.container()]).await?;
             docker(&["start", &id]).await?;
             healthy(&id)
                 .await
@@ -310,6 +412,12 @@ pub async fn deploy(image: &str, stage: impl Fn(&str)) -> Result<Option<String>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cpu_delta_ignores_guest() {
+        let mut cpu = Cpu::default();
+        cpu.sample("cpu  1 1 1 1 1 1 1 1 0 0");
+        assert_eq!(cpu.sample("cpu  3 1 1 6 2 1 1 1 2 0"), "25.0 %");
+    }
     #[test]
     fn immutable_image_only() {
         assert!(valid_image(&format!("sha256:{}", "a".repeat(64))));
